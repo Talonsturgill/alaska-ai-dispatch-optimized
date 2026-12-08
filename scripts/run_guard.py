@@ -750,6 +750,23 @@ def stamp_digest(root: str | Path | None = None) -> str:
     return hashlib.sha256(canonical_bytes(stamp)).hexdigest()
 
 
+def _carry_paid_outputs(run_id: str) -> None:
+    """Owner, December 8th, 2026: "Don't you ever burn money and receive no output." A run that paid
+    Gemini and published nothing left its outputs on this canary's paid-assets branch. Bring the
+    newest such run into out/dispatch/carried/ so this run uses them before it pays for anything new."""
+    try:
+        os.environ["PAID_RUN_ID"] = f"alaska-{run_id}"
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import paid_outputs
+        waiting = paid_outputs.latest_unpublished()
+        if waiting:
+            paid_outputs.restore(waiting, Path.cwd() / "out" / "dispatch" / "carried")
+            print(f"run_guard: {waiting} paid Gemini for outputs and published nothing. They are in "
+                  f"out/dispatch/carried/. Reuse what fits this run before paying for anything new.")
+    except Exception as exc:  # noqa: BLE001  the check never blocks a run
+        print(f"run_guard: could not check the paid-assets branch ({type(exc).__name__}); carrying on.")
+
+
 def _main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -778,6 +795,7 @@ def _main() -> int:
                 f"composition={stamp['composition']} head={stamp['planning_git_head'][:12]} "
                 f"state=planning -> {STAMP_REL}"
             )
+            _carry_paid_outputs(stamp["run_id"])
             return 0
         if args.cmd == "bind-render-inputs":
             stamp = bind_render_inputs()

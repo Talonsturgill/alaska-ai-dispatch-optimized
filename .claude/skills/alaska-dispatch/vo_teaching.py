@@ -8,6 +8,13 @@ from scipy.io import wavfile
 from scipy.signal import resample_poly
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+# The paid-output guard lives in the repo's scripts/ folder (owner, December 8th, 2026: no video
+# model, and every paid output is kept before the next paid call). Walk up to find it.
+_ROOT = HERE
+while not os.path.isfile(os.path.join(_ROOT, "scripts", "paid_outputs.py")) and os.path.dirname(_ROOT) != _ROOT:
+    _ROOT = os.path.dirname(_ROOT)
+sys.path.append(os.path.join(_ROOT, "scripts"))
+import paid_outputs  # noqa: E402
 WORK = os.environ.get("DISPATCH_WORK") or os.path.abspath(os.path.join(HERE, "..", "..", "..", "out", "dispatch"))
 AUD = os.path.join(WORK, "audio"); os.makedirs(AUD, exist_ok=True)
 SR = 44100; FPS = 30; TOTAL = 60.0
@@ -83,12 +90,14 @@ def edge_synth(text, idx):
 # Uses the free-tier-eligible gemini-2.5-flash-preview-tts model; returns 24kHz PCM. Falls back cleanly.
 GEMINI_VOICE = "Kore"   # warm, firm, clear enunciation; alt: Leda, Aoede, Charon
 GKEY = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+GEMINI_MODEL = "gemini-2.5-flash-preview-tts"
 def gemini_synth(text, idx):
     from google import genai
     from google.genai import types
+    paid_outputs.may_spend(GEMINI_MODEL)   # no video model, and nothing paid left unkept
     client = genai.Client(api_key=GKEY)
     resp = client.models.generate_content(
-        model="gemini-2.5-flash-preview-tts",
+        model=GEMINI_MODEL,
         contents=f"Read this in a warm, measured, human documentary-narrator voice, enunciating clearly: {text}",
         config=types.GenerateContentConfig(
             response_modalities=["AUDIO"],
@@ -97,6 +106,10 @@ def gemini_synth(text, idx):
                     prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=GEMINI_VOICE)))),
     )
     pcm = resp.candidates[0].content.parts[0].inline_data.data
+    paid_outputs.paid(GEMINI_MODEL)
+    take = os.path.join(AUD, f"g{idx:02d}.wav")
+    wavfile.write(take, 24000, np.frombuffer(pcm, dtype=np.int16))
+    paid_outputs.keep(take, "voice", GEMINI_MODEL)   # on GitHub before the next phrase is paid for
     a = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
     return _to_sr(a, 24000)
 

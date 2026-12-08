@@ -169,6 +169,16 @@ def verify(url, file):
     ok, detail, _remote_bytes, _remote_sha = verify_exact(url, file)
     return ok, detail
 
+def _mark_paid_published():
+    """The canary's only publication is a verified dispatch-media upload, so this run's paid Gemini
+    outputs shipped (owner, December 8th, 2026: a run that paid must publish). Never blocks."""
+    try:
+        import paid_outputs
+        paid_outputs.mark_published()
+    except Exception as exc:  # noqa: BLE001
+        print(f"paid_outputs: could not mark this run published ({type(exc).__name__})", file=sys.stderr)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--file", required=True); ap.add_argument("--name", default=None)
@@ -227,6 +237,7 @@ def main():
     except DeliverableContractError as exc:
         print(f"ERROR: publication receipt refused: {exc}", file=sys.stderr)
         return 3
+    _mark_paid_published()
     print(url)   # LAST line = the URL the routine captures
 
 if __name__ == "__main__":
