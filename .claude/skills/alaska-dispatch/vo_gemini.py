@@ -24,6 +24,14 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from vo_backends import normalize_for_tts, SR  # SR = 44100; shared number/text normalizer
 
+# The paid-output guard lives in the repo's scripts/ folder (owner, December 8th, 2026: no video
+# model, and every paid output is kept before the next paid call). Walk up to find it.
+_ROOT = HERE
+while not os.path.isfile(os.path.join(_ROOT, "scripts", "paid_outputs.py")) and os.path.dirname(_ROOT) != _ROOT:
+    _ROOT = os.path.dirname(_ROOT)
+sys.path.append(os.path.join(_ROOT, "scripts"))
+import paid_outputs  # noqa: E402
+
 MODEL = os.environ.get("DISPATCH_GEMINI_TTS_MODEL", "gemini-2.5-flash-preview-tts")
 VOICE = os.environ.get("DISPATCH_GEMINI_VOICE", "Charon")
 STYLE = os.environ.get("DISPATCH_GEMINI_STYLE", "").strip()
@@ -62,6 +70,8 @@ def synth(text):
             "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": VOICE}}},
         },
     }
+    paid_outputs.refuse_request(url, body)
+    paid_outputs.may_spend(MODEL)
     data = json.dumps(body).encode("utf-8")
     req = urllib.request.Request(url, data=data, method="POST", headers={
         "Content-Type": "application/json",
@@ -71,9 +81,9 @@ def synth(text):
     ca = os.environ.get("SSL_CERT_FILE") or "/root/.ccr/ca-bundle.crt"
     import ssl, time
     ctx = ssl.create_default_context(cafile=ca) if os.path.exists(ca) else ssl.create_default_context()
-    # retry on 429 (rate limit) / 503 (overloaded) with exponential backoff — the free tier
-    # throttles the preview TTS model hard, so short spacing often clears a transient 429.
-    delays = [0, 4, 10, 20, 35]
+    # retry on 429 (rate limit) / 503 (overloaded) with backoff, three tries at most (owner,
+    # December 8th, 2026: retries are capped). 402 and 403 are the account and stop at once.
+    delays = [0, 4, 10]
     last = None
     for d in delays:
         if d:
@@ -97,7 +107,21 @@ def synth(text):
     except (KeyError, IndexError):
         raise RuntimeError(f"Gemini TTS: no audio in response: {json.dumps(resp)[:500]}")
     pcm = np.frombuffer(base64.b64decode(b64), dtype="<i2")
+    paid_outputs.paid(MODEL)
+    _keep_take(pcm)
     return _resample_to_sr(pcm)
+
+
+def _keep_take(pcm_i16):
+    """Write the paid take to out/dispatch/audio/paid/ and keep it on the paid-assets branch
+    before any other paid call can run."""
+    from scipy.io import wavfile
+    import time
+    folder = os.path.join(_ROOT, "out", "dispatch", "audio", "paid")
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, f"gemini_{int(time.time() * 1000)}.wav")
+    wavfile.write(path, PCM_RATE, pcm_i16)
+    paid_outputs.keep(path, "voice", MODEL)
 
 
 def synth_qc(text, **_ignored):

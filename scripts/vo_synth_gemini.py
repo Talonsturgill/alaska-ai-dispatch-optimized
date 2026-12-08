@@ -23,12 +23,13 @@ Config (env, with sane defaults):
   VO_TAKES                default 3
 Requires GEMINI_API_KEY (or GOOGLE_API_KEY).
 """
-import os, sys, json, base64, urllib.request, urllib.error, ssl, time, re, difflib
+import os, sys, json, base64, urllib.request, urllib.error, ssl, time, re, difflib, http.client
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import vo_soundcheck as sc
+import paid_outputs  # no video model; every paid take is kept before the next paid call
 
 REPO = os.path.abspath(os.path.join(HERE, ".."))
 OUT = os.path.join(REPO, "out", "dispatch")
@@ -54,25 +55,54 @@ def _synth_once(prompt, model, voice):
     body = {"contents": [{"parts": [{"text": prompt}]}],
             "generationConfig": {"responseModalities": ["AUDIO"],
                                  "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice}}}}}
+    # Owner, December 8th, 2026: no video model, and nothing paid may sit unkept when the next
+    # paid call goes out. Both raise before a request is sent.
+    paid_outputs.refuse_request(url, body)
+    paid_outputs.may_spend(model)
     req = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
                                  headers={"Content-Type": "application/json", "x-goog-api-key": _key()})
     with urllib.request.urlopen(req, timeout=180, context=CTX) as r:
+        real = isinstance(r, http.client.HTTPResponse)   # a test's stubbed response never counts as paid
         resp = json.loads(r.read().decode())
     b64 = resp["candidates"][0]["content"]["parts"][0]["inlineData"]["data"]
-    return np.frombuffer(base64.b64decode(b64), dtype="<i2")  # int16 @ 24k
+    pcm = np.frombuffer(base64.b64decode(b64), dtype="<i2")  # int16 @ 24k
+    if real:
+        paid_outputs.paid(model)   # paid audio is in hand; the caller keeps it before anything else is spent
+    return pcm
+
+
+class StopSpending(RuntimeError):
+    """HTTP 402 (credits gone) or 403 (key or billing refused). Every retry would be another paid
+    try that cannot succeed, so the synth stops at once."""
+
+
+def _keep_short(pcm, model):
+    """A take too short to use was still paid for. Keep it before the retry spends again."""
+    if not paid_outputs.unkept():
+        return
+    os.makedirs(AUD, exist_ok=True)
+    path = os.path.join(AUD, f"vo_short_{int(time.time() * 1000)}.wav")
+    _save_24k(pcm, path)
+    paid_outputs.keep(path, "voice", model, note="too short to use")
 
 
 def _synth_retry(prompt):
-    """One good 24k int16 take, with 500-retry and pro fallback."""
+    """One good 24k int16 take, with 500-retry and pro fallback. Three tries per model at most
+    (owner, December 8th, 2026: retries are capped, never unbounded)."""
     for model in (MODEL, FALLBACK):
-        for d in (0, 4, 10, 20):
+        for d in (0, 4, 10):
             if d:
                 time.sleep(d)
             try:
                 pcm = _synth_once(prompt, model, VOICE)
                 if len(pcm) > 24000 * 2:  # at least ~2s of audio
                     return pcm, model
+                _keep_short(pcm, model)
+            except (paid_outputs.Refused, paid_outputs.NotSaved):
+                raise   # a refused model or an unkept paid output stops the synth, never a retry
             except urllib.error.HTTPError as e:
+                if e.code in (402, 403):
+                    raise StopSpending(f"Gemini TTS HTTP {e.code}: billing or key refused; no retry") from None
                 if e.code in (429, 500, 503):
                     continue
                 raise
@@ -450,6 +480,9 @@ def main():
             continue
         pcm, used = _synth_retry(prompt)
         _save_24k(pcm, p)
+        # Owner, December 8th, 2026: "Don't you ever burn money and receive no output." The paid take
+        # is on the paid-assets branch before the next take is paid for.
+        paid_outputs.keep(p, "voice", used)
         takes.append((p, used))
         print(f"take {n}: {len(pcm)/24000:.1f}s ({used})")
 
@@ -489,6 +522,7 @@ def main():
                 q = os.path.join(AUD, f"vo_take_r{extra}{n}.wav")
                 pcm, used = _synth_retry(prompt)
                 _save_24k(pcm, q)
+                paid_outputs.keep(q, "voice", used)
                 takes.append((q, used))
                 print(f"re-roll take {n}: {len(pcm)/24000:.1f}s ({used})")
             best_i, reports = sc.pick_best([p for p, _ in takes], spoken, tags)

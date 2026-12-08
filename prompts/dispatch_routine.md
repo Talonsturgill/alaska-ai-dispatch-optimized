@@ -1728,6 +1728,11 @@ preview step.
    `python scripts/canary_guard.py self-test` plus the publisher boundary tests,
    then commit the artifact set to the current canary branch. The routine does
    not integrate or publish that branch.
+6. PAID OUTPUTS (owner, December 8th, 2026: "Don't you ever burn money and receive no output").
+   The last command of every run is `python3 scripts/paid_outputs.py verify`. Exit 3 means this
+   run paid Gemini and published nothing to `dispatch-media`. Its outputs are kept on this
+   repository's `paid-assets` branch and the next `run_guard.py init` restores them into
+   `out/dispatch/carried/` to be used first. No run ever calls a video model, and the code refuses one.
 
 ## PHASE 8: RETROSPECTIVE + SELF-UPGRADE (close the loop, every run) — AUTHORITATIVE
 
